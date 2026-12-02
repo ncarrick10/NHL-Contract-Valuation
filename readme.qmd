@@ -1,0 +1,724 @@
+---
+author: "Nick Carrick"
+title: "Untitled"
+format: gfm
+---
+# NHL Player Contract Valuation and Salary-Cap Analysis
+
+**Nick Carrick**
+
+## Introduction
+
+Professional hockey teams have to make important financial decisions when signing and retaining players. Every team has a limited amount of salary-cap space, meaning that spending too much on one player can limit the ability to sign other players.
+
+The purpose of this project is to evaluate NHL players based on their performance statistics, contract length, and annual average salary. By comparing player production with contract costs, we can identify which players provide the strongest value for their salary.
+
+The main objective is to develop a player valuation model and simulate how an NHL team could allocate its salary-cap space to build a competitive roster.
+The analysis uses NHL player statistics and contract information from the 2024–25 season.
+
+## Reviewing player contract decisions
+NHL teams have limited salary-cap space when considering signing a player.
+
+Player A might have excellent offensive production but require a $9 million annual contract. Player B might produce fewer points but only require $3 million.
+
+The team must decide whether the additional production from Player A is worth spending an extra $6 million.
+
+
+## Importing Libraries and Loading Data
+
+Here we import the necessary libraries and load the dataset containing NHL player statistics and contract information for the 2024–25 season displaying the first few rows of the dataset.
+
+```{python}
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+df = pd.read_csv('NHL 2024-25 Player Stats_Contracts - Stats.csv')
+print('Dataset shape:', df.shape)
+df.head()
+```
+
+## Cleaning and Organizing Data
+
+The salary information initially contains dollar signs and commas, so we convert it into numeric values. We also separated forwards and defensemen because their responsibilities and statistics are different.
+
+The grouping step combines statistics for players who appeared for multiple teams during the season. This prevents counting the same player multiple times in our analysis. Finally, we remove records with missing salaries or no games played.
+
+```{python}
+for col in ["AAV", "Value"]:
+
+    df[col] = pd.to_numeric(
+        df[col].astype(str).str.replace("$", "", regex=False).str.replace(",", "", regex=False),
+        errors="coerce"
+    )
+
+
+numeric_columns = [
+    "Age", "GP", "Length", "G", "A", "PTS",
+    "+/-", "SOG", "BLK", "HIT", "TAKE"
+]
+
+for col in numeric_columns:
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+
+
+players = df[df["Pos.grouped"].isin(["F", "D"])].copy()
+
+
+players = players.dropna(subset=["Player.ascii"])
+
+
+sum_columns = [
+    "GP", "G", "A", "PTS", "+/-",
+    "SOG", "BLK", "HIT", "TAKE"
+]
+
+
+player_stats = players.groupby(
+    ["Player.ascii", "Pos.grouped"]
+)[sum_columns].sum().reset_index()
+
+
+player_info = players.groupby(
+    ["Player.ascii", "Pos.grouped"]
+).agg({
+    "Player.name": "first",
+    "Age": "first",
+    "AAV": "first",
+    "Value": "first",
+    "Length": "first",
+    "Team": lambda x: ", ".join(sorted(set(x.dropna())))
+}).reset_index()
+
+
+players = pd.merge(
+    player_info,
+    player_stats,
+    on=["Player.ascii", "Pos.grouped"]
+)
+
+
+players = players[
+    (players["AAV"] > 0) &
+    (players["GP"] >= 30)
+].copy()
+
+print(players.shape)
+
+players.head()
+```
+
+## Calculating Per-Game Statistics
+
+Players do not all play the same number of games. Comparing total points alone could favor players who played more games. I calculated statistics per game to make comparisons more consistent. For example, a player with 60 points in 60 games averages one point per game. A player with 70 points in 82 games averages approximately 0.85 points per game.
+
+```{python}
+for col in ["G", "A", "PTS", "SOG", "BLK", "HIT", "TAKE"]:
+
+    players[col + "_per_game"] = players[col] / players["GP"]
+
+players["PlusMinus_per_game"] = players["+/-"] / players["GP"]
+
+players.head()
+```
+
+## Exploring AAV by Position
+
+Here we explore the average annual value (AAV) of players by their position. The bar chart shows that defensemen generally receive higher salaries than forwards.
+
+```{python}
+position_salary = players.groupby("Pos.grouped")["AAV"].agg(
+    ["mean", "median"]
+)
+
+print(position_salary)
+
+position_salary["mean"].plot(
+    kind="bar",
+    title="Average Annual Salary by Position",
+    ylabel="Average Salary ($)",
+    xlabel="Position"
+)
+
+plt.xticks(rotation=0)
+plt.show()
+```
+
+## Player Production vs AAV
+
+Here we explore the relationship between player production (points per game) and their annual average value (AAV). The scatter plot shows that higher-scoring players tend to have higher salaries, but there is some variation within each position.
+
+```{python}
+for position in ["F", "D"]:
+
+    subset = players[players["Pos.grouped"] == position]
+
+    plt.scatter(
+        subset["PTS_per_game"],
+        subset["AAV"],
+        label=position
+    )
+
+plt.title("Player Production vs Annual Salary")
+
+plt.xlabel("Points Per Game")
+
+plt.ylabel("Annual Average Value ($)")
+
+plt.legend()
+
+plt.show()
+```
+
+## Salary and Points Correlation by Position
+
+Correlation measures the relationship between two variables. A positive number means salaries and points per game tend to increase together. A negative number means they tend to move in opposite directions. A correlation closer to zero indicates a weaker linear relationship. This helps answer whether salaries are closely associated with scoring production, although it does not prove that higher salaries cause better performance.
+
+```{python}
+for position in ["F", "D"]:
+
+    subset = players[players["Pos.grouped"] == position]
+
+    correlation = subset["AAV"].corr(
+        subset["PTS_per_game"]
+    )
+
+    print(position, "Salary and Points Correlation:", round(correlation, 3))
+```
+
+## Performance Score Calculation
+
+I calculated a performance score between 0 and 100. Forwards receive more weight for points and goals, while defensemen receive more weight for blocks and defensive contributions. Each statistic is ranked against other players at the same position. The weighted scores are then combined into one overall measure. For example, a score of 90 indicates that a player ranks highly relative to other players at the same position using our selected statistics.
+
+```{python}
+
+forward_weights = {
+    "PTS_per_game": 0.30,
+    "G_per_game": 0.15,
+    "SOG_per_game": 0.10,
+    "HIT_per_game": 0.10,
+    "TAKE_per_game": 0.10,
+    "PlusMinus_per_game": 0.25
+}
+
+
+defense_weights = {
+    "PTS_per_game": 0.20,
+    "BLK_per_game": 0.25,
+    "HIT_per_game": 0.15,
+    "TAKE_per_game": 0.10,
+    "SOG_per_game": 0.10,
+    "PlusMinus_per_game": 0.20
+}
+
+players["Performance_Score"] = np.nan
+
+for position, weights in [
+    ("F", forward_weights),
+    ("D", defense_weights)
+]:
+
+    mask = players["Pos.grouped"] == position
+
+    values = players.loc[mask, list(weights.keys())].copy()
+
+    for col in values.columns:
+        values[col] = values[col].fillna(values[col].median())
+
+    ranks = values.rank(pct=True)
+
+    score = pd.Series(0, index=values.index)
+
+    for col, weight in weights.items():
+        score += ranks[col] * weight
+
+    players.loc[mask, "Performance_Score"] = score * 100
+
+players.head()
+```
+
+## Top Players by Performance Score
+
+This section identifies the top players at each position based on their performance score. The purpose is to identify players who contribute across several statistical categories, rather than relying exclusively on points.
+
+```{python}
+for position in ["F", "D"]:
+
+    top_players = players[
+        players["Pos.grouped"] == position
+    ].sort_values(
+        "Performance_Score",
+        ascending=False
+    )
+
+    print("Top players:", position)
+
+    print(
+        top_players[
+            ["Player.name", "Team", "GP", "PTS",
+             "AAV", "Performance_Score"]
+        ].head(10)
+    )
+```
+
+## Salary Tiers and Performance Comparison
+
+We separate players into four salary groups within their respective positions.
+The groups are based on salary rankings, not arbitrary dollar amounts. This allows us to compare the lowest-paid players with the highest-paid players. We then calculate average salary, performance score, and points per game for each group.
+
+```{python}
+
+players["Salary_Rank"] = players.groupby(
+    "Pos.grouped"
+)["AAV"].rank(method="first", pct=True)
+
+
+players["Salary_Tier"] = pd.cut(
+    players["Salary_Rank"],
+    bins=[0, 0.25, 0.50, 0.75, 1.01],
+    labels=["Low", "Lower-Middle", "Upper-Middle", "High"],
+    include_lowest=True
+)
+
+
+tier_summary = players.groupby(
+    ["Pos.grouped", "Salary_Tier"]
+)[["AAV", "Performance_Score", "PTS_per_game"]].mean()
+
+print(tier_summary)
+```
+
+## Player Performance by Salary Tier
+
+This section visualizes the average performance score of players within each salary tier, separated by position. It helps to identify whether higher-paid players consistently outperform lower-paid players.
+
+```{python}
+tier_plot = tier_summary.reset_index()
+
+for position in ["F", "D"]:
+
+    subset = tier_plot[
+        tier_plot["Pos.grouped"] == position
+    ]
+
+    plt.plot(
+        subset["Salary_Tier"].astype(str),
+        subset["Performance_Score"],
+        marker="o",
+        label=position
+    )
+
+plt.title("Player Performance by Salary Tier")
+
+plt.xlabel("Salary Tier")
+
+plt.ylabel("Average Performance Score")
+
+plt.legend(title="Position")
+
+plt.show()
+```
+
+## Average Salary by Contract Length
+
+This section examines the average salary of players based on the length of their contracts, separated by position. It helps to identify trends in salary relative to contract duration.
+
+```{python}
+contract_summary = players.groupby(
+    ["Pos.grouped", "Length"]
+)[["AAV", "Performance_Score"]].mean().reset_index()
+
+print(contract_summary)
+
+for position in ["F", "D"]:
+
+    subset = contract_summary[
+        contract_summary["Pos.grouped"] == position
+    ]
+
+    plt.plot(
+        subset["Length"],
+        subset["AAV"] / 1000000,
+        marker="o",
+        label=position
+    )
+
+plt.title("Average Salary by Contract Length")
+
+plt.xlabel("Contract Length (Years)")
+
+plt.ylabel("Average AAV ($ Millions)")
+
+plt.legend()
+
+plt.show()
+```
+
+## Salary Efficiency by Position
+
+This section evaluates the efficiency of player salaries by calculating the performance score per $1 million of average annual value (AAV). It helps to identify which positions provide the best value for the money spent.
+
+```{python}
+players["AAV_Millions"] = players["AAV"] / 1000000
+
+players["Score_Per_Million"] = (
+    players["Performance_Score"] /
+    players["AAV_Millions"]
+)
+
+benchmark = players.groupby(
+    "Pos.grouped"
+)["Score_Per_Million"].median()
+
+print("Position Efficiency Benchmarks:")
+
+print(benchmark)
+```
+
+
+## Estimating Player Contract Values
+
+This section estimates the fair market value of player contracts based on their performance score and the median efficiency benchmark for their position. It helps to identify players whose actual salaries are above or below the estimated benchmark value.
+
+```{python}
+players["Position_Benchmark"] = players[
+    "Pos.grouped"
+].map(benchmark)
+
+players["Benchmark_AAV"] = (
+    players["Performance_Score"] /
+    players["Position_Benchmark"]
+) * 1000000
+
+players["Contract_Value_Gap"] = (
+    players["Benchmark_AAV"] - players["AAV"]
+)
+
+players["Value_Category"] = np.where(
+    players["Contract_Value_Gap"] > 0,
+    "Above Benchmark Value",
+    "Below Benchmark Value"
+)
+
+players[
+    ["Player.name", "Pos.grouped", "AAV",
+     "Performance_Score", "Benchmark_AAV",
+     "Contract_Value_Gap", "Value_Category"]
+].head(10)
+```
+
+## Identifying the best value players
+
+The players whose estimated benchmark salaries exceed their actual salaries by the greatest amount. These players could represent attractive contracts because their statistical production is relatively high compared with their annual salary. We should examine forwards and defensemen separately because their performance scores are built using different statistics.
+
+```{python}
+
+top_forwards = players[
+    players["Pos.grouped"] == "F"
+].sort_values(
+    "Contract_Value_Gap",
+    ascending=False
+)
+
+print("Best Value Forwards")
+
+print(
+    top_forwards[
+        ["Player.name", "AAV", "Benchmark_AAV",
+         "Contract_Value_Gap"]
+    ].head(10)
+)
+
+
+top_defensemen = players[
+    players["Pos.grouped"] == "D"
+].sort_values(
+    "Contract_Value_Gap",
+    ascending=False
+)
+
+print("Best Value Defensemen")
+
+print(
+    top_defensemen[
+        ["Player.name", "AAV", "Benchmark_AAV",
+         "Contract_Value_Gap"]
+    ].head(10)
+)
+```
+
+## Hypothetical Salary Cap
+
+We establish the salary-cap limit and the number of players needed at each position. The $88 million budget is the historical 2024–25 ceiling, not the current NHL salary cap.We only select 18 skaters. We do not include goaltenders or the remaining roster positions, so this is a simplified roster simulation rather than a complete NHL payroll.
+
+```{python}
+salary_cap = 88000000
+
+roster_slots = {
+    "F": 12,
+    "D": 6
+}
+
+team_budget = pd.DataFrame({
+    "Position": ["Forwards", "Defensemen"],
+    "Roster_Slots": [12, 6],
+    "Salary_Cap": [salary_cap, salary_cap]
+})
+
+print(team_budget)
+
+print("Total Available Salary Budget: ${:,.0f}".format(salary_cap))
+```
+
+## Ranking Players 
+
+Here I rank every player based on performance efficiency. Players with the highest performance score per $1 million appear first. This gives us a starting point for deciding which players provide the most statistical value for their salary.
+
+```{python}
+ranked_players = players.sort_values(
+    "Score_Per_Million",
+    ascending=False
+)
+
+ranked_players[
+    ["Player.name", "Pos.grouped",
+     "AAV", "Performance_Score",
+     "Score_Per_Million"]
+].head(20)
+```
+
+## Simulate Roster Construction
+
+This is the actual roster simulation, which starts with highest ranked players and keeps 2 conditions in mind: the number of roster slots for each position and the remaining salary cap. When both conditions are satisfied, the player is added to the roster and their AAV is deducted from the remaining salary budget. The process continues until the available roster positions are filled or no additional players can fit under the budget. This is a greedy selection method. It is a straightforward simulation, not a mathematically guaranteed optimal roster.
+
+```{python}
+selected_players = []
+
+position_count = {
+    "F": 0,
+    "D": 0
+}
+
+remaining_cap = salary_cap
+
+for index, player in ranked_players.iterrows():
+
+    position = player["Pos.grouped"]
+
+    if position_count[position] < roster_slots[position]:
+
+        if player["AAV"] <= remaining_cap:
+
+            selected_players.append(index)
+
+            position_count[position] += 1
+
+            remaining_cap -= player["AAV"]
+
+roster = players.loc[selected_players].copy()
+
+print("Selected Roster")
+
+print(
+    roster[
+        ["Player.name", "Team", "Pos.grouped",
+         "AAV", "Performance_Score",
+         "Score_Per_Million"]
+    ]
+)
+
+print("Number of Players Selected:", len(roster))
+
+print("Total Salary: ${:,.0f}".format(roster["AAV"].sum()))
+
+print("Remaining Salary Cap: ${:,.0f}".format(remaining_cap))
+```
+
+## Calculate Salary Efficiency Hurdle
+
+The hurdle rate represents the minimum performance efficiency of a selected player at each position. It gives the team a benchmark for evaluating additional players. For example, if a forward's efficiency is below the lowest efficiency of the selected forwards, the team would need another reason to justify replacing an existing player.
+
+```{python}
+hurdle_rate = roster.groupby(
+    "Pos.grouped"
+)["Score_Per_Million"].min()
+
+print("Salary Efficiency Hurdle:")
+
+print(hurdle_rate)
+
+players["Hurdle_Rate"] = players[
+    "Pos.grouped"
+].map(hurdle_rate)
+
+players["Above_Hurdle"] = (
+    players["Score_Per_Million"] >
+    players["Hurdle_Rate"]
+)
+
+players[
+    ["Player.name", "Pos.grouped",
+     "Score_Per_Million", "Hurdle_Rate",
+     "Above_Hurdle"]
+].head(15)
+```
+
+## Players who Exceed the Hurdle Rate
+
+Here we identify players who are not currently on the roster but exceed the hurdle rate for their position.
+
+```{python}
+remaining_players = players[
+    ~players.index.isin(roster.index)
+].copy()
+
+better_candidates = remaining_players[
+    remaining_players["Above_Hurdle"] == True
+].sort_values(
+    "Score_Per_Million",
+    ascending=False
+)
+
+print("Players Exceeding the Current Roster Hurdle:")
+
+print(
+    better_candidates[
+        ["Player.name", "Pos.grouped",
+         "AAV", "Score_Per_Million",
+         "Hurdle_Rate"]
+    ].head(15)
+)
+```
+
+## Comparing Selected Roster Salary
+
+This chart displays how the selected team's salary is distributed between forwards and defensemen. It helps management understand which position group consumes more of the available budget.
+
+```{python}
+roster_salary = roster.groupby(
+    "Pos.grouped"
+)["AAV"].sum()
+
+print(roster_salary)
+
+roster_salary.plot(
+    kind="bar",
+    title="Total Salary by Position in Selected Roster",
+    ylabel="Total AAV ($)",
+    xlabel="Position"
+)
+
+plt.xticks(rotation=0)
+
+plt.show()
+```
+
+## Actual vs Benchmark Salary
+
+The horizontal axis represents the player's actual annual salary. The vertical axis represents the estimated benchmark salary. Players above the diagonal line have estimated benchmark salaries higher than their actual salaries. This means their statistical performance looks relatively inexpensive. Players below the line have actual salaries higher than their performance-based benchmarks. This chart helps identify potential contract inefficiencies.
+
+```{python}
+for position in ["F", "D"]:
+
+    subset = players[
+        players["Pos.grouped"] == position
+    ]
+
+    plt.scatter(
+        subset["AAV"] / 1000000,
+        subset["Benchmark_AAV"] / 1000000,
+        label=position,
+        alpha=0.6
+    )
+
+# Add a line representing equal actual and estimated salary
+maximum = max(
+    players["AAV"].max(),
+    players["Benchmark_AAV"].max()
+) / 1000000
+
+plt.plot(
+    [0, maximum],
+    [0, maximum],
+    linestyle="--",
+    label="Equal Salary"
+)
+
+plt.title("Actual Salary vs Benchmark Salary")
+
+plt.xlabel("Actual AAV ($ Millions)")
+
+plt.ylabel("Benchmark AAV ($ Millions)")
+
+plt.legend()
+
+plt.show()
+```
+
+## Final Results
+
+Here are the final results of the analysis, including the average salary by position, the relationship between salary and scoring, the best-value forwards and defensemen, the selected roster, and the salary efficiency hurdle.
+
+```{python}
+average_salary = players.groupby(
+    "Pos.grouped"
+)["AAV"].mean()
+
+print("1. Position with highest average salary:")
+print(average_salary.idxmax())
+
+print("\n2. Salary and scoring relationship:")
+
+for position in ["F", "D"]:
+
+    subset = players[
+        players["Pos.grouped"] == position
+    ]
+
+    corr = subset["AAV"].corr(
+        subset["PTS_per_game"]
+    )
+
+    print(position, round(corr, 3))
+
+print("\n3. Best-value forwards:")
+
+print(
+    top_forwards[
+        ["Player.name", "AAV", "Benchmark_AAV"]
+    ].head(5)
+)
+
+print("\n4. Best-value defensemen:")
+
+print(
+    top_defensemen[
+        ["Player.name", "AAV", "Benchmark_AAV"]
+    ].head(5)
+)
+
+print("\n5. Roster simulation:")
+
+print("Players selected:", len(roster))
+
+print("Total salary: ${:,.0f}".format(roster["AAV"].sum()))
+
+print("Remaining cap: ${:,.0f}".format(remaining_cap))
+
+
+print("\n6. Salary efficiency hurdle:")
+
+print(hurdle_rate)
+```
+
+## Conclusion
+
+# Conclusion
+
+The analysis provides a better understanding of how NHL teams can evaluate player contracts using statistical performance and salary information. The results allow us to compare forwards and defensemen, identify relationships between salaries and production, and evaluate players based on performance relative to their annual average value.
+
+The contract valuation model helps identify players whose statistical contributions appear strong compared with their current salaries. The salary-cap simulation also demonstrates how teams could prioritize player efficiency when building a roster with limited financial resources. One important finding to consider is that the highest-paid players are not necessarily the most efficient contracts. Teams should consider both the production a player provides and the amount of salary-cap space they consume.
+
+There are limitations to this analysis. The performance scores use selected statistics and assigned weights, and the dataset only covers one NHL season. The model does not account for future injuries, player development, age, contract clauses, or changes in performance.
+
+Overall, this project demonstrates how data analytics can help NHL organizations evaluate player contracts, identify potential salary efficiencies, and make more informed roster decisions.
