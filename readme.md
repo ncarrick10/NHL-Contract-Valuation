@@ -1,9 +1,5 @@
-# Untitled
+# NHL Contract Valuation and Salary-Cap Analysis
 Nick Carrick
-
-# NHL Player Contract Valuation and Salary-Cap Analysis
-
-**Nick Carrick**
 
 ## Introduction
 

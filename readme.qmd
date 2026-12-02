@@ -1,11 +1,9 @@
 ---
 author: "Nick Carrick"
-title: "Untitled"
+title: "NHL Contract Valuation and Salary-Cap Analysis"
 format: gfm
 ---
-# NHL Player Contract Valuation and Salary-Cap Analysis
 
-**Nick Carrick**
 
 ## Introduction
 
